@@ -1,0 +1,46 @@
+---
+- name: Prepare the two Ryzen hosts for CloudStack enrollment
+  hosts: initial_kvm:additional_kvm
+  become: true
+  gather_facts: false
+  vars:
+    cloudstack_primary_path: /home/data/cloudstack-primary
+  tasks:
+    - name: Validate the compute host and existing bridge
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in ['node-1', 'node-2']
+          - management_bridge == 'br0'
+
+    - name: Identify the primary storage filesystem
+      ansible.builtin.command:
+        argv: [findmnt, --target, /home/data, --noheadings, --output, TARGET]
+      register: primary_filesystem
+      changed_when: false
+      failed_when: primary_filesystem.stdout | trim != '/home'
+
+    - name: Create a dedicated CloudStack primary storage path
+      ansible.builtin.file:
+        path: "{{ cloudstack_primary_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Set the existing bridge and local storage in the agent configuration
+      ansible.builtin.lineinfile:
+        path: /etc/cloudstack/agent/agent.properties
+        regexp: '^#?\s*{{ item.key | regex_escape }}\s*='
+        line: '{{ item.key }}={{ item.value }}'
+      loop:
+        - { key: network.bridge.type, value: native }
+        - { key: private.network.device, value: "{{ management_bridge }}" }
+        - { key: public.network.device, value: "{{ management_bridge }}" }
+        - { key: guest.network.device, value: "{{ management_bridge }}" }
+        - { key: local.storage.path, value: "{{ cloudstack_primary_path }}" }
+
+    - name: Verify Kea remains available on the gateway
+      ansible.builtin.command:
+        argv: [systemctl, is-active, kea-dhcp4-server.service]
+      changed_when: false
+      when: inventory_hostname == 'node-2'

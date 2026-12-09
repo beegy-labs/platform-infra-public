@@ -1,0 +1,90 @@
+---
+- name: Prepare the dedicated Cloudflare connector for CloudStack
+  hosts: cloudstack_management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Verify the local CloudStack console is available
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/client/
+        status_code: 200
+
+    - name: Install the Cloudflare package signing key
+      ansible.builtin.get_url:
+        url: https://pkg.cloudflare.com/cloudflare-main.gpg
+        dest: /usr/share/keyrings/cloudflare-main.gpg
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Configure the scoped Cloudflare APT source
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/cloudflared.sources
+        mode: '0644'
+        content: |
+          Types: deb
+          URIs: https://pkg.cloudflare.com/cloudflared
+          Suites: any
+          Components: main
+          Signed-By: /usr/share/keyrings/cloudflare-main.gpg
+
+    - name: Install cloudflared
+      ansible.builtin.apt:
+        name: cloudflared
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+      environment:
+        NEEDRESTART_MODE: l
+
+    - name: Configure and start the dedicated connector when its token is present
+      vars:
+        connector_token: "{{ lookup('ansible.builtin.file', playbook_dir + '/../.secrets/cloudstack-tunnel-token', errors='ignore') | default('', true) | trim }}"
+      when: connector_token | length > 0
+      block:
+        - name: Create the root-only credential directory
+          ansible.builtin.file:
+            path: /etc/cloudflared
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Store the connector token for systemd credentials
+          ansible.builtin.copy:
+            dest: /etc/cloudflared/cloudstack.token
+            content: "{{ connector_token }}\n"
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+          register: token_file
+
+        - name: Install the CloudStack connector service
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/cloudflared-cloudstack.service
+            mode: '0644'
+            content: |
+              [Unit]
+              Description=Cloudflare Tunnel connector for CloudStack
+              After=network-online.target cloudstack-management.service
+              Wants=network-online.target
+
+              [Service]
+              ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run --token-file %d/tunnel-token
+              LoadCredential=tunnel-token:/etc/cloudflared/cloudstack.token
+              DynamicUser=yes
+              NoNewPrivileges=yes
+              Restart=on-failure
+              RestartSec=5s
+
+              [Install]
+              WantedBy=multi-user.target
+          register: connector_unit
+
+        - name: Enable the connector
+          ansible.builtin.systemd_service:
+            name: cloudflared-cloudstack
+            daemon_reload: "{{ connector_unit.changed }}"
+            enabled: true
+            state: "{{ 'restarted' if token_file.changed or connector_unit.changed else 'started' }}"

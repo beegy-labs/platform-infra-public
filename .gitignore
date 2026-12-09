@@ -1,0 +1,11 @@
+.secrets/
+ansible/inventory.local.yml
+*.retry
+.terraform/
+*.tfstate
+*.tfstate.*
+.venv-blog/
+/site/
+
+__pycache__/
+*.pyc

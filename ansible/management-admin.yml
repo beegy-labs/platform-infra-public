@@ -1,0 +1,66 @@
+---
+- name: Replace the bootstrap CloudStack admin password
+  hosts: cloudstack_management
+  gather_facts: false
+  vars:
+    admin_api: http://127.0.0.1:8080/client/api
+    secure_admin_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/../.secrets/cloudstack-admin-password', length=40, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Try the provisioned password first
+      ansible.builtin.uri:
+        url: "{{ admin_api }}"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          command: login
+          response: json
+          username: admin
+          password: "{{ secure_admin_password }}"
+        status_code: [200, 401, 531]
+      register: current_login
+      no_log: true
+
+    - name: Rotate bootstrap credentials
+      when: current_login.json.loginresponse.sessionkey is not defined
+      no_log: true
+      block:
+        - name: Sign in locally with the bootstrap credential
+          ansible.builtin.uri:
+            url: "{{ admin_api }}"
+            method: POST
+            body_format: form-urlencoded
+            body:
+              command: login
+              response: json
+              username: admin
+              password: password
+          register: bootstrap_login
+
+        - name: Set the provisioned admin password
+          ansible.builtin.uri:
+            url: "{{ admin_api }}"
+            method: POST
+            headers:
+              Cookie: "{{ bootstrap_login.cookies_string }}"
+            body_format: form-urlencoded
+            body:
+              command: updateUser
+              response: json
+              sessionkey: "{{ bootstrap_login.json.loginresponse.sessionkey }}"
+              id: "{{ bootstrap_login.json.loginresponse.userid }}"
+              currentpassword: password
+              password: "{{ secure_admin_password }}"
+
+    - name: Verify the provisioned admin login
+      ansible.builtin.uri:
+        url: "{{ admin_api }}"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          command: login
+          response: json
+          username: admin
+          password: "{{ secure_admin_password }}"
+      register: verified_login
+      failed_when: verified_login.json.loginresponse.sessionkey is not defined
+      no_log: true

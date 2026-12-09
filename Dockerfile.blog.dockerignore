@@ -1,0 +1,6 @@
+**
+!Dockerfile.blog
+!requirements-blog.txt
+!mkdocs.yml
+!docs/
+!docs/**

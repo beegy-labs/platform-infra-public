@@ -1,0 +1,39 @@
+---
+- name: Collect read-only rebuild evidence
+  hosts: legacy_hosts
+  gather_facts: false
+  tasks:
+    - name: Verify SSH access
+      ansible.builtin.ping:
+
+    - name: Read block device identities and mount points
+      ansible.builtin.command:
+        argv: [lsblk, --json, --output, "NAME,TYPE,SIZE,MODEL,SERIAL,MOUNTPOINTS"]
+      register: rebuild_disks
+      changed_when: false
+      check_mode: false
+
+    - name: Show disk identities for comparison with the installer
+      ansible.builtin.debug:
+        msg: "{{ rebuild_disks.stdout | from_json }}"
+
+    - name: Inspect running libvirt guests on Ryzen hosts
+      become: true
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", list, --all]
+      register: rebuild_guests
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname in ['node-1', 'node-2']
+
+    - name: Show guest inventory
+      ansible.builtin.debug:
+        var: rebuild_guests.stdout_lines
+      when: inventory_hostname in ['node-1', 'node-2']
+
+    - name: Check Kea DHCP service on node 2
+      ansible.builtin.command:
+        argv: [systemctl, is-active, kea-dhcp4-server.service]
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname == 'node-2'

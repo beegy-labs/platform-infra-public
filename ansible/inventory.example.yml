@@ -1,0 +1,34 @@
+all:
+  children:
+    legacy_hosts:
+      hosts:
+        n100:
+          ansible_host: n100.example.invalid
+        node-1:
+          ansible_host: node-1.example.invalid
+        node-2:
+          ansible_host: node-2.example.invalid
+        fr-vps:
+          ansible_host: fr.example.invalid
+    management_hypervisor:
+      hosts:
+        n100:
+          management_vm_uplink: enp1s0
+          management_vm_mac: "52:54:00:00:00:01"
+    cloudstack_management:
+      hosts:
+        cloudstack-management-vm:
+          ansible_host: cloudstack-management.example.invalid
+          ansible_user: ubuntu
+    initial_kvm:
+      vars:
+        management_bridge: br0
+      hosts:
+        node-1:
+    additional_kvm:
+      vars:
+        management_bridge: br0
+      hosts:
+        node-2:
+  vars:
+    ansible_user: beegy

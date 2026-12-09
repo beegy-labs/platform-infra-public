@@ -1,0 +1,125 @@
+---
+- name: Install CloudStack prerequisites and pinned packages on prepared systems
+  hosts: cloudstack_management:initial_kvm:additional_kvm
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+  environment:
+    NEEDRESTART_MODE: l
+  vars:
+    cloudstack_package_version: "4.22.1.1"
+    compute_targets: "{{ groups.get('initial_kvm', []) + groups.get('additional_kvm', []) }}"
+  pre_tasks:
+    - name: Validate installation targets and required package inputs
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in ['node-1', 'node-2', 'cloudstack-management-vm']
+          - (inventory_hostname in groups.get('cloudstack_management', [])) != (inventory_hostname in compute_targets)
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - cloudstack_package_version | default('') | length > 0
+        fail_msg: Select the prepared Ubuntu 24.04 management VM and first KVM host and provide the exact APT version.
+  tasks:
+    - name: Verify DHCP stays active on the gateway host
+      ansible.builtin.command:
+        argv: [systemctl, is-active, kea-dhcp4-server.service]
+      changed_when: false
+      when: inventory_hostname == 'node-2'
+
+    - name: Verify that the KVM device exists
+      ansible.builtin.stat:
+        path: /dev/kvm
+      register: cloudstack_kvm_device
+      when: inventory_hostname in compute_targets
+
+    - name: Require hardware virtualization on the compute target
+      ansible.builtin.assert:
+        that: cloudstack_kvm_device.stat.ischr | default(false)
+      when: inventory_hostname in compute_targets
+
+    - name: Verify existing Linux management bridge
+      ansible.builtin.stat:
+        path: "/sys/class/net/{{ management_bridge }}/bridge"
+      register: existing_bridge
+      when: inventory_hostname in compute_targets
+
+    - name: Require the configured management bridge
+      ansible.builtin.assert:
+        that: existing_bridge.stat.isdir | default(false)
+      when: inventory_hostname in compute_targets
+
+    - name: List existing libvirt guests
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", list, --all, --name]
+      register: existing_guests
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname in compute_targets
+
+    - name: Require an empty libvirt guest inventory
+      ansible.builtin.assert:
+        that: existing_guests.stdout | trim | length == 0
+      when: inventory_hostname in compute_targets
+
+    - name: Create the APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install the verified CloudStack repository key
+      ansible.builtin.get_url:
+        url: https://download.cloudstack.org/release.asc
+        checksum: sha256:c86018a6c67d7b35f1b2a3bac4151c6085260114feea1df907cc2e8b4199e3fd
+        dest: /etc/apt/keyrings/cloudstack.asc
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Configure the signed CloudStack 4.22 repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/cloudstack.sources
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          Types: deb
+          URIs: https://download.cloudstack.org/ubuntu
+          Suites: noble
+          Components: 4.22
+          Signed-By: /etc/apt/keyrings/cloudstack.asc
+
+    - name: Install the platform packages without starting CloudStack daemons
+      ansible.builtin.apt:
+        name: "{{ ['openjdk-17-jre-headless', cloudstack_package ~ '=' ~ cloudstack_package_version] + role_packages }}"
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+      vars:
+        is_management: "{{ inventory_hostname in groups.get('cloudstack_management', []) }}"
+        cloudstack_package: "{{ 'cloudstack-management' if is_management else 'cloudstack-agent' }}"
+        role_packages: "{{ ['mysql-server'] if is_management else ['qemu-kvm', 'libvirt-daemon-system', 'libvirt-clients'] }}"
+
+    - name: Check whether the agent is already running
+      ansible.builtin.command:
+        argv: [systemctl, is-active, cloudstack-agent.service]
+      register: agent_active
+      changed_when: false
+      failed_when: agent_active.rc not in [0, 3]
+      when: inventory_hostname in compute_targets
+
+    - name: Keep an unstarted agent disabled until host enrollment
+      ansible.builtin.systemd_service:
+        name: cloudstack-agent.service
+        enabled: false
+      when:
+        - inventory_hostname in compute_targets
+        - agent_active.rc == 3
+
+    - name: Verify DHCP stays active on the gateway host
+      ansible.builtin.command:
+        argv: [systemctl, is-active, kea-dhcp4-server.service]
+      changed_when: false
+      when: inventory_hostname == 'node-2'

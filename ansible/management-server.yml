@@ -1,0 +1,103 @@
+---
+- name: Configure the CloudStack management server and its local MySQL
+  hosts: cloudstack_management
+  become: true
+  gather_facts: false
+  vars:
+    cloud_db_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/../.secrets/cloudstack-db-password', length=40, chars=['ascii_letters', 'digits']) }}"
+    cloud_management_key: "{{ lookup('ansible.builtin.password', playbook_dir + '/../.secrets/cloudstack-management-key', length=40, chars=['ascii_letters', 'digits']) }}"
+    cloud_database_key: "{{ lookup('ansible.builtin.password', playbook_dir + '/../.secrets/cloudstack-database-key', length=40, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Require the management guest and its reserved address
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'cloudstack-management-vm'
+          - cloudstack_management_ip == ansible_host
+
+    - name: Configure MySQL for one management server
+      ansible.builtin.copy:
+        dest: /etc/mysql/mysql.conf.d/90-cloudstack.cnf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [mysqld]
+          bind-address=127.0.0.1
+          server_id=1
+          innodb_rollback_on_timeout=1
+          innodb_lock_wait_timeout=600
+          max_connections=350
+          log_bin=mysql-bin
+      register: mysql_config
+
+    - name: Start MySQL with the local configuration
+      ansible.builtin.systemd_service:
+        name: mysql
+        enabled: true
+        state: "{{ 'restarted' if mysql_config.changed else 'started' }}"
+
+    - name: Inspect whether the CloudStack schema exists
+      ansible.builtin.command:
+        argv: [mysql, --batch, --skip-column-names, --execute, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'cloud' AND table_name = 'version'"]
+      changed_when: false
+      register: cloud_schema
+
+    - name: Initialize the local database
+      when: cloud_schema.stdout | trim == '0'
+      block:
+        - name: Create the management databases and local account
+          ansible.builtin.command:
+            argv: [mysql, --protocol=socket]
+            stdin: |
+              CREATE DATABASE IF NOT EXISTS cloud;
+              CREATE DATABASE IF NOT EXISTS cloud_usage;
+              CREATE USER IF NOT EXISTS 'cloud'@'localhost' IDENTIFIED BY '{{ cloud_db_password }}';
+              GRANT ALL ON cloud.* TO 'cloud'@'localhost';
+              GRANT ALL ON cloud_usage.* TO 'cloud'@'localhost';
+              GRANT PROCESS ON *.* TO 'cloud'@'localhost';
+          no_log: true
+
+        - name: Install the CloudStack schema
+          ansible.builtin.command:
+            argv:
+              - cloudstack-setup-databases
+              - "cloud:{{ cloud_db_password }}@localhost"
+              - --schema-only
+              - -e
+              - file
+              - -m
+              - "{{ cloud_management_key }}"
+              - -k
+              - "{{ cloud_database_key }}"
+              - -i
+              - "{{ cloudstack_management_ip }}"
+          no_log: true
+
+        - name: Verify the CloudStack schema exists
+          ansible.builtin.command:
+            argv: [mysql, --batch, --skip-column-names, --execute, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'cloud' AND table_name = 'version'"]
+          register: installed_schema
+          changed_when: false
+          failed_when: installed_schema.stdout | trim != '1'
+
+    - name: Start the CloudStack management service
+      ansible.builtin.command:
+        argv: [cloudstack-setup-management]
+        creates: /etc/cloudstack/management/.configured-by-platform-infra
+      register: management_setup
+
+    - name: Wait for the CloudStack API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/client/api
+        status_code: [200, 401, 431, 432]
+      register: cloudstack_api
+      until: cloudstack_api is succeeded
+      retries: 40
+      delay: 5
+
+    - name: Record successful setup
+      ansible.builtin.file:
+        path: /etc/cloudstack/management/.configured-by-platform-infra
+        state: touch
+        mode: '0600'
+      when: management_setup.changed

@@ -1,0 +1,108 @@
+---
+- name: Prepare the dedicated secondary storage volume
+  hosts: cloudstack_management
+  become: true
+  gather_facts: false
+  vars:
+    secondary_device: /dev/disk/by-id/virtio-cloudstack-secondary
+    secondary_mount: /srv/cloudstack/secondary
+  tasks:
+    - name: Read the dedicated disk identity
+      ansible.builtin.command:
+        argv: [lsblk, --nodeps, --noheadings, --output, "TYPE,SERIAL", "{{ secondary_device }}"]
+      register: disk_identity
+      changed_when: false
+
+    - name: Require the new CloudStack secondary disk
+      ansible.builtin.assert:
+        that: disk_identity.stdout.split() == ['disk', 'cloudstack-secondary']
+
+    - name: Inspect existing signatures on the secondary disk
+      ansible.builtin.command:
+        argv: [wipefs, --no-act, --json, --output, "TYPE,LABEL", "{{ secondary_device }}"]
+      register: disk_signatures
+      changed_when: false
+
+    - name: Require a blank disk or the intended secondary filesystem
+      ansible.builtin.assert:
+        that:
+          - >-
+            (disk_signatures.stdout | from_json).signatures in
+            [[], [{'type': 'ext4', 'label': 'cs-secondary'}]]
+
+    - name: Create the secondary filesystem on the new blank VM disk
+      ansible.builtin.command:
+        argv: [mkfs.ext4, -L, cs-secondary, "{{ secondary_device }}"]
+      when: (disk_signatures.stdout | from_json).signatures | length == 0
+
+    - name: Create the mount directory
+      ansible.builtin.file:
+        path: "{{ secondary_mount }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Record the secondary filesystem for boot
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^\\S+\\s+{{ secondary_mount | regex_escape }}\\s"
+        line: "{{ secondary_device }} {{ secondary_mount }} ext4 defaults 0 2"
+
+    - name: Check the current mount
+      ansible.builtin.command:
+        argv: [findmnt, --mountpoint, "{{ secondary_mount }}", --noheadings, --output, LABEL]
+      register: secondary_current_mount
+      changed_when: false
+      failed_when: secondary_current_mount.rc > 1 or (secondary_current_mount.rc == 0 and secondary_current_mount.stdout | trim != 'cs-secondary')
+
+    - name: Mount the secondary filesystem
+      ansible.builtin.command:
+        argv: [mount, "{{ secondary_mount }}"]
+      when: secondary_current_mount.rc == 1
+
+    - name: Verify secondary storage is mounted
+      ansible.builtin.command:
+        argv: [findmnt, --mountpoint, "{{ secondary_mount }}", --noheadings, --output, LABEL]
+      register: mounted_secondary
+      changed_when: false
+      failed_when: mounted_secondary.stdout | trim != 'cs-secondary'
+
+    - name: Export secondary storage when authorized clients are configured
+      when: cloudstack_secondary_clients | default([]) | length > 0
+      block:
+        - name: Install the NFS server package
+          ansible.builtin.apt:
+            name: nfs-kernel-server
+            state: present
+            policy_rc_d: 101
+          environment:
+            NEEDRESTART_MODE: l
+
+        - name: Create the NFS export drop-in directory
+          ansible.builtin.file:
+            path: /etc/exports.d
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Configure the restricted secondary export
+          ansible.builtin.copy:
+            dest: /etc/exports.d/cloudstack-secondary.exports
+            mode: '0644'
+            content: |
+              {{ secondary_mount }}{% for client in cloudstack_secondary_clients %} {{ client }}(rw,sync,no_root_squash,no_subtree_check,mountpoint){% endfor %}
+
+          register: cloudstack_export
+
+        - name: Start the NFS server
+          ansible.builtin.systemd_service:
+            name: nfs-server.service
+            enabled: true
+            state: started
+
+        - name: Refresh the secondary export
+          ansible.builtin.command:
+            argv: [exportfs, -ra]
+          when: cloudstack_export.changed

@@ -1,0 +1,168 @@
+---
+- name: Create the standalone CloudStack management VM
+  hosts: management_hypervisor
+  become: true
+  gather_facts: false
+  vars:
+    management_vm_name: cloudstack-management
+    management_vm_dir: /home/data/cloudstack-management
+    ubuntu_cloud_release: https://cloud-images.ubuntu.com/releases/noble/release-20261017
+    ubuntu_cloud_image: ubuntu-24.04-server-cloudimg-amd64.img
+    management_vm_public_key: "{{ lookup('ansible.builtin.file', '~/.ssh/id_ed25519.pub') }}"
+  tasks:
+    - name: Validate target and network inputs
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'n100'
+          - management_vm_mac is match('^52:54:00(:[0-9a-f]{2}){3}$')
+          - management_vm_uplink is match('^[a-zA-Z0-9_-]+$')
+
+    - name: List defined libvirt guests
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", list, --all, --name]
+      register: defined_guests
+      changed_when: false
+
+    - name: Define and boot the management VM once
+      when: management_vm_name not in defined_guests.stdout_lines
+      block:
+        - name: Create management VM storage directory
+          ansible.builtin.file:
+            path: "{{ management_vm_dir }}"
+            state: directory
+            mode: '0755'
+
+        - name: Fetch the cloud image checksums and signature
+          ansible.builtin.get_url:
+            url: "{{ ubuntu_cloud_release }}/{{ item }}"
+            dest: "{{ management_vm_dir }}/{{ item }}"
+            mode: '0644'
+          loop: [SHA256SUMS, SHA256SUMS.gpg]
+
+        - name: Verify the cloud image checksum signature
+          ansible.builtin.command:
+            argv:
+              - gpgv
+              - --keyring
+              - /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+              - "{{ management_vm_dir }}/SHA256SUMS.gpg"
+              - "{{ management_vm_dir }}/SHA256SUMS"
+          changed_when: false
+
+        - name: Fetch the verified Ubuntu image
+          ansible.builtin.get_url:
+            url: "{{ ubuntu_cloud_release }}/{{ ubuntu_cloud_image }}"
+            dest: "{{ management_vm_dir }}/{{ ubuntu_cloud_image }}"
+            checksum: "sha256:file://{{ management_vm_dir }}/SHA256SUMS"
+            mode: '0644'
+          register: image_download
+          retries: 2
+          delay: 5
+          until: image_download is succeeded
+
+        - name: Create a standalone sparse root disk
+          ansible.builtin.command:
+            argv:
+              - qemu-img
+              - convert
+              - -f
+              - qcow2
+              - -O
+              - qcow2
+              - "{{ management_vm_dir }}/{{ ubuntu_cloud_image }}"
+              - "{{ management_vm_dir }}/root.qcow2"
+            creates: "{{ management_vm_dir }}/root.qcow2"
+
+        - name: Size the new guest root disk
+          ansible.builtin.command:
+            argv: [qemu-img, resize, "{{ management_vm_dir }}/root.qcow2", 64G]
+          when: management_vm_name not in defined_guests.stdout_lines
+
+        - name: Write cloud-init user data
+          ansible.builtin.copy:
+            dest: "{{ management_vm_dir }}/user-data"
+            mode: '0600'
+            content: |
+              #cloud-config
+              hostname: {{ management_vm_name }}
+              fqdn: {{ management_vm_name }}.internal
+              manage_etc_hosts: true
+              ssh_pwauth: false
+              users:
+                - name: ubuntu
+                  groups: [sudo]
+                  sudo: ['ALL=(ALL) NOPASSWD:ALL']
+                  shell: /bin/bash
+                  lock_passwd: true
+                  ssh_authorized_keys:
+                    - {{ management_vm_public_key }}
+
+        - name: Write cloud-init instance metadata
+          ansible.builtin.copy:
+            dest: "{{ management_vm_dir }}/meta-data"
+            mode: '0600'
+            content: |
+              instance-id: {{ management_vm_name }}
+              local-hostname: {{ management_vm_name }}
+
+        - name: Generate the cloud-init seed
+          ansible.builtin.command:
+            argv: [cloud-localds, "{{ management_vm_dir }}/seed.iso", "{{ management_vm_dir }}/user-data", "{{ management_vm_dir }}/meta-data"]
+          changed_when: true
+
+        - name: Boot the VM with a direct LAN interface
+          ansible.builtin.command:
+            argv:
+              - virt-install
+              - --connect
+              - qemu:///system
+              - --name
+              - "{{ management_vm_name }}"
+              - --memory
+              - "6144"
+              - --vcpus
+              - "2"
+              - --os-variant
+              - ubuntu24.04
+              - --disk
+              - "path={{ management_vm_dir }}/root.qcow2,format=qcow2,bus=virtio"
+              - --disk
+              - "path={{ management_vm_dir }}/seed.iso,device=cdrom,readonly=on"
+              - --network
+              - "type=direct,source={{ management_vm_uplink }},source.mode=bridge,model=virtio,mac={{ management_vm_mac }}"
+              - --graphics
+              - none
+              - --serial
+              - "pty,log.file=/var/log/libvirt/qemu/{{ management_vm_name }}-serial.log,log.append=on"
+              - --import
+              - --autostart
+              - --noautoconsole
+          changed_when: true
+
+    - name: Inspect the management VM disk layout
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", domblklist, "{{ management_vm_name }}", --details, --inactive]
+      register: management_disks
+      changed_when: false
+
+    - name: Require the secondary disk target to be available
+      ansible.builtin.assert:
+        that:
+          - management_disks.stdout is not search('(?m)^\s*file\s+disk\s+vdb\s+(?!' + (management_vm_dir | regex_escape) + '/secondary\.qcow2\s*$)')
+        fail_msg: The second guest disk target already belongs to another disk.
+
+    - name: Create sparse storage for the secondary NFS export
+      ansible.builtin.command:
+        argv: [qemu-img, create, -f, qcow2, "{{ management_vm_dir }}/secondary.qcow2", 128G]
+        creates: "{{ management_vm_dir }}/secondary.qcow2"
+
+    - name: Check whether the management VM is running
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", domstate, "{{ management_vm_name }}"]
+      register: management_domain_state
+      changed_when: false
+
+    - name: Attach the secondary disk to the management VM
+      ansible.builtin.command:
+        argv: "{{ ['virsh', '--connect', 'qemu:///system', 'attach-disk', management_vm_name, management_vm_dir + '/secondary.qcow2', 'vdb', '--targetbus', 'virtio', '--subdriver', 'qcow2', '--serial', 'cloudstack-secondary', '--config'] + (['--live'] if management_domain_state.stdout | trim == 'running' else []) }}"
+      when: management_vm_dir + '/secondary.qcow2' not in management_disks.stdout

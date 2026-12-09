@@ -1,0 +1,10 @@
+site_name: Building the Beegy Cloud
+site_description: A hands-on journal about running CloudStack and Kubernetes on a small fleet.
+theme:
+  name: mkdocs
+nav:
+  - Journal: index.md
+  - Building a small CloudStack cloud: cloudstack-build-log.md
+markdown_extensions:
+  - fenced_code
+  - tables

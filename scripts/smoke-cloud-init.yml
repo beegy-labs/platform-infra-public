@@ -1,0 +1,62 @@
+#cloud-config
+write_files:
+  - path: /usr/local/sbin/cloudstack-smoke-proof
+    permissions: '0755'
+    content: |
+      #!/usr/bin/env python3
+      import json
+      import socket
+      import subprocess
+      import time
+      import urllib.request
+      from pathlib import Path
+
+      marker = Path("/var/lib/cloudstack-smoke-boots")
+      previous = int(marker.read_text()) if marker.exists() else 0
+      marker.write_text(str(previous + 1))
+      for attempt in range(18):
+          try:
+              addresses = json.loads(subprocess.check_output(["ip", "-j", "-4", "addr"]))
+              routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "default"]))
+              with urllib.request.urlopen("https://cloud-images.ubuntu.com/releases/noble/release-20261017/SHA256SUMS", timeout=8) as response:
+                  external_status = response.status
+              payload = {
+                  "nonce": "__NONCE__",
+                  "hostname": socket.gethostname(),
+                  "boot": previous + 1,
+                  "addresses": [
+                      {"ip": address["local"], "dynamic": address["dynamic"] if "dynamic" in address else address.get("valid_life_time") != 4294967295}
+                      for entry in addresses if entry["ifname"] != "lo" for address in entry["addr_info"]
+                  ],
+                  "gateway": routes[0]["gateway"],
+                  "external_https": external_status,
+              }
+              report = urllib.request.Request(
+                  "http://__REPORT_HOST__:18199/proof",
+                  data=json.dumps(payload).encode(),
+                  headers={"Content-Type": "application/json"},
+              )
+              with urllib.request.urlopen(report, timeout=8) as response:
+                  if response.status == 204:
+                      break
+          except (OSError, IndexError):
+              time.sleep(8)
+      else:
+          raise SystemExit("Network validation did not reach the test collector.")
+  - path: /etc/systemd/system/cloudstack-smoke-proof.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=CloudStack guest network and persistence proof
+      Wants=network-online.target
+      After=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/cloudstack-smoke-proof
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, cloudstack-smoke-proof.service]
