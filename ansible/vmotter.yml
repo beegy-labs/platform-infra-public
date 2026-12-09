@@ -1,0 +1,267 @@
+---
+- name: Install VMOtter workers
+  hosts: vmotter_workers
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check the worker inputs
+      ansible.builtin.assert:
+        that:
+          - vmotter_binary | default('') | length > 0
+          - vmotter_worker_public_key | default('') is match('^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$')
+          - vmotter_worker_storage | default('/var/lib/vmotter/instances') is match('^/[^\r\n]+$')
+
+    - name: Install KVM tools
+      ansible.builtin.apt:
+        name: [acl, qemu-kvm, qemu-utils, libvirt-daemon-system, libvirt-clients, virtinst]
+        state: present
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enable the local libvirt socket
+      ansible.builtin.systemd_service:
+        name: libvirtd.socket
+        enabled: true
+        state: started
+
+    - name: Install the Linux binary
+      ansible.builtin.copy:
+        src: "{{ vmotter_binary }}"
+        dest: /usr/local/bin/vmotter
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create the worker account
+      ansible.builtin.user:
+        name: vmotter
+        home: /var/lib/vmotter
+        create_home: true
+        groups: [libvirt]
+        append: true
+        shell: /bin/sh
+
+    - name: Create the worker storage and SSH directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: vmotter
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /var/lib/vmotter, mode: '0711' }
+        - { path: /var/lib/vmotter/.ssh, mode: '0700' }
+        - { path: "{{ vmotter_worker_storage | default('/var/lib/vmotter/instances') }}", mode: '0711' }
+
+    - name: Authorize the controller's SSH key
+      ansible.builtin.copy:
+        content: "restrict {{ vmotter_worker_public_key | trim }}\n"
+        dest: /var/lib/vmotter/.ssh/authorized_keys
+        owner: vmotter
+        mode: '0600'
+
+    - name: Read libvirt inventory as the worker account
+      become_user: vmotter
+      ansible.builtin.command:
+        argv: [/usr/local/bin/vmotter, instances]
+      changed_when: false
+
+- name: Install the VMOtter controller and admin dashboard
+  hosts: vmotter_controllers
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check the controller inputs
+      ansible.builtin.assert:
+        that:
+          - vmotter_binary | default('') | length > 0
+          - vmotter_dashboard_dir | default('') | length > 0
+          - vmotter_controller_ssh_key_file | default('') | length > 0
+          - vmotter_controller_known_hosts_file | default('') | length > 0
+          - vmotter_controller_config | default({}) is mapping
+          - vmotter_controller_config.workers | default({}) is mapping
+          - vmotter_controller_config.workers | default({}) | length > 0
+          - vmotter_postgresql_socket_dir | default('/var/run/postgresql') is match('^/[-a-zA-Z0-9_./]+$')
+          - vmotter_admin_token | default('') is match('^[A-Za-z0-9_-]{32,}$')
+      no_log: true
+
+    - name: Create the controller account
+      ansible.builtin.user:
+        name: vmotter
+        home: /var/lib/vmotter
+        create_home: true
+        shell: /bin/sh
+
+    - name: Install controller SSH and privilege escalation tools
+      ansible.builtin.apt:
+        name: [acl, openssh-client]
+        state: present
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Prepare PostgreSQL on a dedicated controller host
+      when: vmotter_manage_postgresql | default(false) | bool
+      block:
+        - name: Install PostgreSQL
+          ansible.builtin.apt:
+            name: postgresql
+            state: present
+            install_recommends: false
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Start PostgreSQL
+          ansible.builtin.systemd_service:
+            name: postgresql.service
+            enabled: true
+            state: started
+
+        - name: Check whether the VMOtter role exists
+          become_user: postgres
+          ansible.builtin.command:
+            argv: [psql, --no-psqlrc, --tuples-only, --no-align, --command, "SELECT 1 FROM pg_roles WHERE rolname = 'vmotter'"]
+          register: vmotter_role
+          changed_when: false
+
+        - name: Create the peer-authenticated database role
+          become_user: postgres
+          ansible.builtin.command:
+            argv: [createuser, vmotter]
+          when: vmotter_role.stdout | trim != '1'
+
+        - name: Check database ownership
+          become_user: postgres
+          ansible.builtin.command:
+            argv: [psql, --no-psqlrc, --tuples-only, --no-align, --command, "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'vmotter'"]
+          register: vmotter_database
+          changed_when: false
+
+        - name: Require an existing VMOtter database to have the expected owner
+          ansible.builtin.assert:
+            that: vmotter_database.stdout | trim in ['', 'vmotter']
+
+        - name: Create the job database
+          become_user: postgres
+          ansible.builtin.command:
+            argv: [createdb, --owner=vmotter, vmotter]
+          when: vmotter_database.stdout | trim == ''
+
+    - name: Create the controller configuration directory
+      ansible.builtin.file:
+        path: /etc/vmotter
+        state: directory
+        owner: root
+        group: vmotter
+        mode: '0750'
+
+    - name: Create the controller SSH directory
+      ansible.builtin.file:
+        path: /var/lib/vmotter/.ssh
+        state: directory
+        owner: vmotter
+        mode: '0700'
+
+    - name: Install the controller SSH identity and host keys
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: vmotter
+        mode: '0600'
+      no_log: true
+      loop:
+        - { src: "{{ vmotter_controller_ssh_key_file }}", dest: /var/lib/vmotter/.ssh/id_ed25519 }
+        - { src: "{{ vmotter_controller_known_hosts_file }}", dest: /var/lib/vmotter/.ssh/known_hosts }
+
+    - name: Install the controller binary
+      ansible.builtin.copy:
+        src: "{{ vmotter_binary }}"
+        dest: /usr/local/bin/vmotter
+        owner: root
+        group: root
+        mode: '0755'
+      notify: Restart VMOtter
+
+    - name: Verify the controller can reach each worker
+      become_user: vmotter
+      ansible.builtin.command:
+        argv: >-
+          {{ ['ssh'] + (['-F', vmotter_controller_config.ssh_config]
+            if vmotter_controller_config.ssh_config is defined else [])
+            + ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+               '-o', 'ConnectTimeout=8', '--', item.value.ssh_target]
+            + (['sudo', '-n', '--'] if item.value.sudo | default(false) else [])
+            + [item.value.binary | quote, 'instances'] }}
+      loop: "{{ vmotter_controller_config.workers | dict2items }}"
+      changed_when: false
+      no_log: true
+
+    - name: Install the built dashboard
+      ansible.builtin.copy:
+        src: "{{ vmotter_dashboard_dir | regex_replace('/+$', '') }}/"
+        dest: /opt/vmotter/dashboard/
+        owner: root
+        group: root
+        mode: '0644'
+        directory_mode: '0755'
+
+    - name: Write worker configuration
+      ansible.builtin.copy:
+        content: "{{ vmotter_controller_config | to_nice_json }}\n"
+        dest: /etc/vmotter/controller.json
+        owner: root
+        group: vmotter
+        mode: '0640'
+      no_log: true
+      notify: Restart VMOtter
+
+    - name: Write the service environment
+      ansible.builtin.copy:
+        content: |
+          VMOTTER_DATABASE_URL="host={{ vmotter_postgresql_socket_dir | default('/var/run/postgresql') }} user=vmotter dbname=vmotter"
+          VMOTTER_ADMIN_TOKEN={{ vmotter_admin_token }}
+        dest: /etc/vmotter/server.env
+        owner: root
+        mode: '0600'
+      no_log: true
+      notify: Restart VMOtter
+
+    - name: Install the service unit
+      ansible.builtin.template:
+        src: vmotter.service.j2
+        dest: /etc/systemd/system/vmotter.service
+        owner: root
+        mode: '0644'
+      notify: Restart VMOtter
+
+    - name: Apply controller service changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the controller
+      ansible.builtin.systemd_service:
+        name: vmotter.service
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Verify authentication and the job database over loopback
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8088/api/jobs
+        headers:
+          Authorization: "Bearer {{ vmotter_admin_token }}"
+        return_content: true
+      register: vmotter_api
+      until: vmotter_api.status | default(0) == 200
+      retries: 10
+      delay: 2
+      no_log: true
+
+  handlers:
+    - name: Restart VMOtter
+      ansible.builtin.systemd_service:
+        name: vmotter.service
+        daemon_reload: true
+        state: restarted

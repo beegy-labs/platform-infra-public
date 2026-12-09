@@ -1,0 +1,36 @@
+# Deploy VMOtter with Ansible
+
+Use Ubuntu hosts with KVM for the workers and an Ubuntu host or VM for the controller. Each worker needs a readable Ubuntu cloud image and, when configured, an active libvirt network. Prepare guest networking and DNS separately. The play leaves physical DHCP and routing alone.
+
+Build the binary on Linux for your hosts' architecture and build the dashboard from the [VMOtter repository](https://github.com/beegy-labs/vmotter).
+
+```sh
+cargo build --release --locked
+npm --prefix apps/dashboard ci
+npm --prefix apps/dashboard run build
+```
+
+From the infrastructure repository, copy the example inventory into the Git-ignored secrets directory.
+
+```sh
+mkdir -p -m 700 .secrets
+cp ansible/vmotter-inventory.example.yml .secrets/vmotter-inventory.yml
+chmod 600 .secrets/vmotter-inventory.yml
+```
+
+Set the SSH addresses, artifact paths, worker image paths, and guest network in the inventory. If you change a worker's storage path, set `vmotter_worker_storage` on the worker and use the same path under the controller's worker configuration. Ensure its parent directories can be traversed by QEMU.
+
+Create a dedicated Ed25519 key for controller-to-worker access and verify each worker's host key before adding it to the controller's `known_hosts` source file. Set `vmotter_worker_public_key` and `vmotter_admin_token` in a private `.secrets/vmotter-vars.yml` file or encrypt the file with Ansible Vault. Generate a fresh token with `openssl rand -hex 32`. The controller uses this token for the admin UI and API.
+
+The example provisions PostgreSQL on the controller. To use a PostgreSQL instance you already manage, disable `vmotter_manage_postgresql` and supply a reachable PostgreSQL Unix socket directory on the controller. The service needs access to the `vmotter` database as the `vmotter` role.
+
+```sh
+ansible-playbook -i .secrets/vmotter-inventory.yml ansible/vmotter.yml --list-hosts
+ansible-playbook -i .secrets/vmotter-inventory.yml ansible/vmotter.yml -e @.secrets/vmotter-vars.yml
+```
+
+The play checks each worker's libvirt inventory over SSH and the controller's authenticated API over loopback. To use the dashboard, keep this tunnel open and visit `http://127.0.0.1:8088`.
+
+```sh
+ssh -N -L 8088:127.0.0.1:8088 ubuntu@controller-01.example.com
+```

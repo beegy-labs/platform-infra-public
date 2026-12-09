@@ -1,0 +1,26 @@
+all:
+  vars:
+    ansible_user: ubuntu
+    vmotter_binary: /path/to/linux/vmotter
+  children:
+    vmotter_workers:
+      hosts:
+        worker-01:
+          ansible_host: worker-01.example.com
+    vmotter_controllers:
+      hosts:
+        controller-01:
+          ansible_host: controller-01.example.com
+          vmotter_manage_postgresql: true
+          vmotter_dashboard_dir: /path/to/vmotter/apps/dashboard/dist
+          vmotter_controller_ssh_key_file: /path/to/private/id_ed25519
+          vmotter_controller_known_hosts_file: /path/to/private/known_hosts
+          vmotter_controller_config:
+            workers:
+              worker-01:
+                ssh_target: vmotter@worker-01.example.com
+                binary: /usr/local/bin/vmotter
+                storage: /var/lib/vmotter/instances
+                network: private-guests
+                images:
+                  ubuntu-26.04: /var/lib/vmotter/images/ubuntu-26.04-server-cloudimg-amd64.img

@@ -1,8 +1,8 @@
 # Platform infrastructure
 
-This repository owns the CloudStack and Kubernetes rebuild. The country control plane and OpenYurt manager run on the existing FR VPS. CloudStack in Korea provisions Kubernetes workers and dedicated PostgreSQL and ClickHouse VMs. CKS is deferred. Kea DHCP on the existing LAN remains available throughout the transition.
+Ansible playbooks for deploying VMOtter on Ubuntu and KVM. Start with the [VMOtter deployment guide](VMOTTER-DEPLOY.md).
 
-## First stage
+## Earlier CloudStack setup
 
 1. Copy `ansible/inventory.example.yml` to `ansible/inventory.local.yml`. Set reachable management endpoints and load existing SSH credentials from the operator's secret store. Run the preflight and inspect available space on the existing filesystems. From an installation client, verify DHCP lease acquisition and renewal.
 2. Prepare the management VM on the N100. Choose a unique MAC and the N100 uplink in private inventory. The VM uses existing Kea DHCP on a direct libvirt interface. Confirm its lease and SSH host key before installing the management package.
@@ -35,7 +35,7 @@ The [blog setup and deployment guide](BLOG-DEPLOY.md) covers the local preview, 
 
 The [CloudStack operator access guide](CLOUDSTACK-ACCESS.md) covers the SSH access path and the Cloudflare connector play.
 
-## Database guests
+### CloudStack database guests
 
 Add the fields in [the database settings example](examples/database-guests.example.json)
 to your private CloudStack zone settings. Replace the example network, host
