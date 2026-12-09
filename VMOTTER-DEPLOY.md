@@ -5,7 +5,7 @@ Use Ubuntu hosts with KVM for the workers and an Ubuntu host or VM for the contr
 Build the binary on Linux for your hosts' architecture and build the dashboard from the [VMOtter repository](https://github.com/beegy-labs/vmotter).
 
 ```sh
-cargo build --release --locked
+cargo build --release --locked --no-default-features
 npm --prefix apps/dashboard ci
 npm --prefix apps/dashboard run build
 ```
@@ -34,6 +34,24 @@ The play checks each worker's libvirt inventory over SSH and the controller's au
 ```sh
 ssh -N -L 8088:127.0.0.1:8088 ubuntu@controller-01.example.com
 ```
+
+## Managed VM SSH
+
+Set `vmotter_controller_config.ssh_user_ca` to
+`/var/lib/vmotter/.ssh/guest-user-ca` and configure the private DHCP lease
+file under `vmotter_controller_config.dns`. The play creates the user CA on
+the controller once. Keep that private key with controller backups so VMs
+continue trusting the controller after recovery.
+
+Allow the controller to reach guest TCP port 22 on the private network.
+The console proxy needs WebSocket upgrades on `/api/instances/*/ssh` and
+`/api/instances/*/ssh/transport`. Keep the external console Host header.
+New Ubuntu VMs receive the guest configuration automatically.
+
+Build the local VMOtter CLI with default features to use `vmotter ssh`.
+The server build above only needs the controller and worker commands.
+Browser sessions expire after eight hours and survive service restarts.
+Changing the administrator password revokes them.
 
 ## Optional edge agent
 

@@ -16,6 +16,8 @@ all:
           vmotter_controller_ssh_key_file: /path/to/private/id_ed25519
           vmotter_controller_known_hosts_file: /path/to/private/known_hosts
           vmotter_controller_config:
+            # ssh_user_ca: /var/lib/vmotter/.ssh/guest-user-ca
+            # Enable with the private dns.suffix, dns.leases, and dns.hosts settings.
             workers:
               worker-01:
                 ssh_target: vmotter@worker-01.example.com

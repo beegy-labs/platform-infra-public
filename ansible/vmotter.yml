@@ -15,7 +15,7 @@
 
     - name: Install KVM tools
       ansible.builtin.apt:
-        name: [acl, cloud-image-utils, qemu-kvm, qemu-utils, libvirt-daemon-system, libvirt-clients, virtinst]
+        name: [acl, cloud-image-utils, openssh-client, qemu-kvm, qemu-utils, libvirt-daemon-system, libvirt-clients, virtinst]
         state: present
         install_recommends: false
         update_cache: true
@@ -167,6 +167,20 @@
         state: directory
         owner: vmotter
         mode: '0700'
+
+    - name: Provision the VM SSH certificate authority
+      when: vmotter_controller_config.ssh_user_ca is defined
+      block:
+        - name: Validate the SSH CA location
+          ansible.builtin.assert:
+            that:
+              - vmotter_controller_config.ssh_user_ca == '/var/lib/vmotter/.ssh/guest-user-ca'
+
+        - name: Generate the controller's VM SSH CA
+          become_user: vmotter
+          ansible.builtin.command:
+            argv: [ssh-keygen, -q, -t, ed25519, -N, '', -f, /var/lib/vmotter/.ssh/guest-user-ca]
+            creates: /var/lib/vmotter/.ssh/guest-user-ca
 
     - name: Install the controller SSH identity and host keys
       ansible.builtin.copy:
