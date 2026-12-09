@@ -100,7 +100,7 @@
 
     - name: Install controller SSH and privilege escalation tools
       ansible.builtin.apt:
-        name: [acl, openssh-client]
+        name: [acl, curl, openssh-client, openssl]
         state: present
         install_recommends: false
         update_cache: true
@@ -182,6 +182,18 @@
             argv: [ssh-keygen, -q, -t, ed25519, -N, '', -f, /var/lib/vmotter/.ssh/guest-user-ca]
             creates: /var/lib/vmotter/.ssh/guest-user-ca
 
+    - name: Generate the Cloudflare credential encryption key
+      become_user: vmotter
+      ansible.builtin.command:
+        argv: [openssl, rand, -out, /var/lib/vmotter/.ssh/cloudflare-dns.key, '32']
+        creates: /var/lib/vmotter/.ssh/cloudflare-dns.key
+
+    - name: Restrict the Cloudflare credential key
+      ansible.builtin.file:
+        path: /var/lib/vmotter/.ssh/cloudflare-dns.key
+        owner: vmotter
+        mode: '0600'
+
     - name: Install the controller SSH identity and host keys
       ansible.builtin.copy:
         src: "{{ item.src }}"
@@ -240,6 +252,7 @@
         content: |
           VMOTTER_DATABASE_URL="host={{ vmotter_postgresql_socket_dir | default('/var/run/postgresql') }} user=vmotter dbname=vmotter"
           VMOTTER_ADMIN_TOKEN={{ vmotter_admin_token }}
+          VMOTTER_CLOUDFLARE_KEY_FILE=/var/lib/vmotter/.ssh/cloudflare-dns.key
           {% if vmotter_edge_token is defined %}
           VMOTTER_EDGE_TOKEN={{ vmotter_edge_token }}
           {% endif %}

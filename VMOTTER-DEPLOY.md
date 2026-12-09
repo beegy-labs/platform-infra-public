@@ -53,6 +53,24 @@ The server build above only needs the controller and worker commands.
 Browser sessions expire after eight hours and survive service restarts.
 Changing the administrator password revokes them.
 
+## Cloudflare DNS
+
+In the administrator dashboard, open **Domains → Cloudflare DNS**.
+Use a Cloudflare API token with Zone Read and DNS Write for the intended
+zone, load its domains, and save the selected domain. The integration
+stores the token encrypted in PostgreSQL. Keep the controller key at
+`/var/lib/vmotter/.ssh/cloudflare-dns.key` with private backups.
+
+Choose a default DNS region under **Domains**. For each region, enter
+the publicly reachable gateway IP under **Cloudflare DNS**. The controller
+creates a DNS-only wildcard such as `*.seoul.public.example.com`. The
+gateway owns the public address, firewall routes, and HTTPS certificates.
+
+VMOtter also places exact DNS-only IPv4 records for VMs with an applied edge
+rule from public TCP 22 to guest TCP 22 and a private DHCP lease. Exact
+records take precedence over regional wildcards. The integration only
+updates and removes its own records.
+
 ## Optional edge agent
 
 Set a distinct `vmotter_edge_token` in the private variables and redeploy
