@@ -20,7 +20,7 @@ chmod 600 .secrets/vmotter-inventory.yml
 
 Set the SSH addresses, artifact paths, worker image paths, and guest network in the inventory. If you change a worker's storage path, set `vmotter_worker_storage` on the worker and use the same path under the controller's worker configuration. Ensure its parent directories can be traversed by QEMU.
 
-Create a dedicated Ed25519 key for controller-to-worker access and verify each worker's host key before adding it to the controller's `known_hosts` source file. Set `vmotter_worker_public_key` and `vmotter_admin_token` in a private `.secrets/vmotter-vars.yml` file or encrypt the file with Ansible Vault. Generate a fresh token with `openssl rand -hex 32`. The controller uses this token for the admin UI and API.
+Create a dedicated Ed25519 key for controller-to-worker access and verify each worker's host key before adding it to the controller's `known_hosts` source file. Set `vmotter_worker_public_key` and `vmotter_admin_token` in a private `.secrets/vmotter-vars.yml` file or encrypt the file with Ansible Vault. Generate a fresh token with `openssl rand -hex 32`. Set `vmotter_admin_password_hash` to an Argon2id password hash to sign in as `admin` with a separate password. The token authenticates API clients and serves as the local dashboard password when no hash is supplied.
 
 The example provisions PostgreSQL on the controller. To use a PostgreSQL instance you already manage, disable `vmotter_manage_postgresql` and supply a reachable PostgreSQL Unix socket directory on the controller. The service needs access to the `vmotter` database as the `vmotter` role.
 

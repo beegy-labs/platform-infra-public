@@ -86,6 +86,7 @@
           - vmotter_controller_config.workers | default({}) | length > 0
           - vmotter_postgresql_socket_dir | default('/var/run/postgresql') is match('^/[-a-zA-Z0-9_./]+$')
           - vmotter_admin_token | default('') is match('^[A-Za-z0-9_-]{32,}$')
+          - vmotter_admin_password_hash is not defined or vmotter_admin_password_hash is match('^[$]argon2id[$][A-Za-z0-9=,+/$.\-]+$')
       no_log: true
 
     - name: Create the controller account
@@ -223,6 +224,9 @@
         content: |
           VMOTTER_DATABASE_URL="host={{ vmotter_postgresql_socket_dir | default('/var/run/postgresql') }} user=vmotter dbname=vmotter"
           VMOTTER_ADMIN_TOKEN={{ vmotter_admin_token }}
+          {% if vmotter_admin_password_hash is defined %}
+          VMOTTER_ADMIN_PASSWORD_HASH="{{ vmotter_admin_password_hash }}"
+          {% endif %}
         dest: /etc/vmotter/server.env
         owner: root
         mode: '0600'
