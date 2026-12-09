@@ -1,0 +1,118 @@
+---
+- name: Install the VMOtter edge agent on the ingress host
+  hosts: vmotter_edges
+  become: true
+  gather_facts: false
+  vars:
+    vmotter_edge_directory: /var/lib/vmotter-edge
+  tasks:
+    - name: Validate required edge inputs
+      ansible.builtin.assert:
+        that:
+          - vmotter_edge_token is match('^[A-Za-z0-9_-]{32,}$')
+          - vmotter_edge_config is mapping
+          - vmotter_edges_target is not defined or inventory_hostname == vmotter_edges_target
+      no_log: true
+
+    - name: Verify the existing Nginx and nftables binaries are available
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/usr/sbin/nginx, /usr/sbin/nft, /usr/bin/curl]
+      register: edge_dependencies
+      failed_when: not edge_dependencies.stat.exists
+
+    - name: Install the VMOtter release binary
+      ansible.builtin.copy:
+        src: "{{ vmotter_binary }}"
+        dest: /usr/local/bin/vmotter
+        mode: '0755'
+        owner: root
+        group: root
+
+    - name: Create the managed edge state directory
+      ansible.builtin.file:
+        path: "{{ vmotter_edge_directory }}"
+        state: directory
+        mode: '0750'
+        owner: root
+        group: root
+
+    - name: Write the edge policy constraints
+      ansible.builtin.copy:
+        dest: "{{ vmotter_edge_directory }}/config.json"
+        content: "{{ vmotter_edge_config | combine({'nginx_config': vmotter_edge_directory + '/nginx.conf'}) | to_nice_json }}\n"
+        mode: '0600'
+        owner: root
+        group: root
+
+    - name: Install the separate edge credential
+      ansible.builtin.copy:
+        dest: "{{ vmotter_edge_directory }}/token"
+        content: "{{ vmotter_edge_token }}\n"
+        mode: '0600'
+        owner: root
+        group: root
+      no_log: true
+
+    - name: Install the isolated Nginx instance and reconciliation timer
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.unit }}"
+        mode: '0644'
+        content: "{{ item.content }}"
+      loop:
+        - unit: vmotter-edge-nginx.service
+          content: |
+            [Unit]
+            Description=VMOtter HTTP edge
+            After=network-online.target vmotter-overlay.service
+            Wants=network-online.target
+
+            [Service]
+            ExecStartPre=/usr/local/bin/vmotter edge --config {{ vmotter_edge_directory }}/config.json --initialize
+            ExecStart=/usr/sbin/nginx -c {{ vmotter_edge_directory }}/nginx.conf -g "daemon off;"
+            Restart=on-failure
+
+            [Install]
+            WantedBy=multi-user.target
+        - unit: vmotter-edge.service
+          content: |
+            [Unit]
+            Description=Reconcile VMOtter edge rules from the controller
+            Requires=vmotter-edge-nginx.service
+            After=vmotter-edge-nginx.service
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/vmotter edge --config {{ vmotter_edge_directory }}/config.json --token-file {{ vmotter_edge_directory }}/token
+        - unit: vmotter-edge.timer
+          content: |
+            [Unit]
+            Description=Poll for VMOtter edge policy changes
+
+            [Timer]
+            OnBootSec=20s
+            OnUnitInactiveSec=30s
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.unit }}"
+      register: edge_units
+
+    - name: Enable the dedicated Nginx service
+      ansible.builtin.systemd_service:
+        name: vmotter-edge-nginx.service
+        daemon_reload: "{{ edge_units.changed }}"
+        enabled: true
+        state: started
+
+    - name: Run the first edge reconciliation and verify it succeeds
+      ansible.builtin.systemd_service:
+        name: vmotter-edge.service
+        state: started
+
+    - name: Enable automatic edge reconciliation
+      ansible.builtin.systemd_service:
+        name: vmotter-edge.timer
+        enabled: true
+        state: started

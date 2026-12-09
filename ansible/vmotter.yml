@@ -15,7 +15,7 @@
 
     - name: Install KVM tools
       ansible.builtin.apt:
-        name: [acl, qemu-kvm, qemu-utils, libvirt-daemon-system, libvirt-clients, virtinst]
+        name: [acl, cloud-image-utils, qemu-kvm, qemu-utils, libvirt-daemon-system, libvirt-clients, virtinst]
         state: present
         install_recommends: false
         update_cache: true
@@ -86,6 +86,8 @@
           - vmotter_controller_config.workers | default({}) | length > 0
           - vmotter_postgresql_socket_dir | default('/var/run/postgresql') is match('^/[-a-zA-Z0-9_./]+$')
           - vmotter_admin_token | default('') is match('^[A-Za-z0-9_-]{32,}$')
+          - vmotter_edge_token is not defined or vmotter_edge_token is match('^[A-Za-z0-9_-]{32,}$')
+          - vmotter_edge_token is not defined or vmotter_edge_token != vmotter_admin_token
           - vmotter_admin_password_hash is not defined or vmotter_admin_password_hash is match('^[$]argon2id[$][A-Za-z0-9=,+/$.\-]+$')
       no_log: true
 
@@ -224,6 +226,9 @@
         content: |
           VMOTTER_DATABASE_URL="host={{ vmotter_postgresql_socket_dir | default('/var/run/postgresql') }} user=vmotter dbname=vmotter"
           VMOTTER_ADMIN_TOKEN={{ vmotter_admin_token }}
+          {% if vmotter_edge_token is defined %}
+          VMOTTER_EDGE_TOKEN={{ vmotter_edge_token }}
+          {% endif %}
           {% if vmotter_admin_password_hash is defined %}
           VMOTTER_ADMIN_PASSWORD_HASH="{{ vmotter_admin_password_hash }}"
           {% endif %}

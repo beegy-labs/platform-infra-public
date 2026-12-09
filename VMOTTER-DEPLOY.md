@@ -34,3 +34,15 @@ The play checks each worker's libvirt inventory over SSH and the controller's au
 ```sh
 ssh -N -L 8088:127.0.0.1:8088 ubuntu@controller-01.example.com
 ```
+
+## Optional edge agent
+
+Set a distinct `vmotter_edge_token` in the private variables and redeploy
+the controller. Define a `vmotter_edges` inventory group with one ingress
+host and a `vmotter_edge_config` mapping. Supply the controller HTTPS origin,
+dedicated Nginx listener, managed guest subnet and prefix, guest and public
+interfaces, permitted ingress addresses, and hostname suffix. The edge host
+needs Nginx, nftables, curl, and a route to the managed guest subnet.
+
+Run `ansible/vmotter-edge.yml` with this inventory. It runs a separate
+Nginx instance and periodically reconciles policy from the controller.
