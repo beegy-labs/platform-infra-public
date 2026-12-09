@@ -1,0 +1,247 @@
+---
+- name: Mount dedicated database disks and install the database services
+  hosts: database_guests
+  become: true
+  gather_facts: true
+  strategy: free
+  environment:
+    NEEDRESTART_MODE: l
+  vars:
+    database_targets:
+      postgresql:
+        path: /var/lib/postgresql
+        service: postgresql@18-main
+        label: db-postgresql
+      clickhouse:
+        path: /var/lib/clickhouse
+        service: clickhouse-server
+        label: db-clickhouse
+  pre_tasks:
+    - name: Require the expected Ubuntu database guest
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == inventory_hostname
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - database_engine in database_targets
+          - database_data_device is match('^/dev/vd[b-z]$')
+
+    - name: Select the target filesystem and service
+      ansible.builtin.set_fact:
+        database_target: "{{ database_targets[database_engine] }}"
+
+  tasks:
+    - name: Inspect the attached data disk and its children
+      ansible.builtin.command:
+        argv: [lsblk, --json, --bytes, --output, "NAME,SIZE,TYPE,MOUNTPOINT", "{{ database_data_device }}"]
+      register: database_disk
+      changed_when: false
+
+    - name: Read the attached disk identity
+      ansible.builtin.set_fact:
+        data_disk: "{{ (database_disk.stdout | from_json).blockdevices | first }}"
+
+    - name: Validate the device and requested capacity
+      ansible.builtin.assert:
+        that:
+          - data_disk.type == 'disk'
+          - data_disk.size | int == database_data_gib | int * 1073741824
+          - data_disk.children | default([]) | length == 0
+          - data_disk.mountpoint in [None, database_target.path]
+
+    - name: Check disk filesystem signatures
+      ansible.builtin.command:
+        argv: [wipefs, --no-act, --json, --output, "TYPE,LABEL", "{{ database_data_device }}"]
+      register: data_signatures
+      changed_when: false
+
+    - name: Require a blank disk or the intended database filesystem
+      ansible.builtin.assert:
+        that:
+          - >-
+            (data_signatures.stdout | from_json).signatures in
+            [[], [{'type': 'ext4', 'label': database_target.label}]]
+
+    - name: Inspect an existing data directory before mounting over it
+      ansible.builtin.stat:
+        path: "{{ database_target.path }}"
+      register: old_database_path
+
+    - name: Check the unmounted directory for existing data
+      ansible.builtin.command:
+        argv: [find, "{{ database_target.path }}", -mindepth, '1', -maxdepth, '1', -print, -quit]
+      register: existing_database_files
+      changed_when: false
+      when: old_database_path.stat.exists and data_disk.mountpoint is none
+
+    - name: Require an empty unmounted data directory
+      ansible.builtin.assert:
+        that: existing_database_files.stdout | default('') | trim | length == 0
+
+    - name: Create an ext4 filesystem on the fresh attached guest disk
+      ansible.builtin.command:
+        argv: [mkfs.ext4, -L, "{{ database_target.label }}", "{{ database_data_device }}"]
+      when: (data_signatures.stdout | from_json).signatures | length == 0
+
+    - name: Create a database mountpoint
+      ansible.builtin.file:
+        path: "{{ database_target.path }}"
+        state: directory
+        mode: '0755'
+      when: data_disk.mountpoint is none
+
+    - name: Record the dedicated database mount
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^\\S+\\s+{{ database_target.path | regex_escape }}\\s"
+        line: "LABEL={{ database_target.label }} {{ database_target.path }} ext4 defaults 0 2"
+
+    - name: Mount the database disk
+      ansible.builtin.command:
+        argv: [mount, "{{ database_target.path }}"]
+      when: data_disk.mountpoint is none
+
+    - name: Verify the dedicated filesystem is mounted before installation
+      ansible.builtin.command:
+        argv: [findmnt, --mountpoint, "{{ database_target.path }}", --noheadings, --output, LABEL]
+      register: active_database_mount
+      changed_when: false
+      failed_when: active_database_mount.stdout | trim != database_target.label
+
+    - name: Use HTTPS for the default Ubuntu package sources
+      ansible.builtin.replace:
+        path: /etc/apt/sources.list.d/ubuntu.sources
+        regexp: 'https?://(?:[A-Za-z0-9-]+\.)*((?:archive|security)\.ubuntu\.com/ubuntu)'
+        replace: 'https://\1'
+
+    - name: Inspect ClickHouse CPU support in the guest
+      ansible.builtin.command:
+        argv: [grep, -m, '1', '^flags', /proc/cpuinfo]
+      register: clickhouse_cpu
+      changed_when: false
+      when: database_engine == 'clickhouse'
+
+    - name: Require ClickHouse CPU features in the guest
+      ansible.builtin.assert:
+        that:
+          - "'sse4_2' in clickhouse_cpu.stdout.split()"
+          - "'avx2' in clickhouse_cpu.stdout.split()"
+      when: database_engine == 'clickhouse'
+
+    - name: Prepare the ClickHouse package source
+      when: database_engine == 'clickhouse'
+      block:
+        - name: Create the APT keyring directory
+          ansible.builtin.file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: '0755'
+
+        - name: Install the verified ClickHouse package signing key
+          ansible.builtin.get_url:
+            url: https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key
+            checksum: sha256:74c1dfd89393b27c5739ee579a5af661ebe628cef9c33222c6fb29d0b8d42ad0
+            dest: /etc/apt/keyrings/clickhouse.asc
+            mode: '0644'
+
+        - name: Configure the signed ClickHouse LTS repository
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/clickhouse.sources
+            mode: '0644'
+            content: |
+              Types: deb
+              URIs: https://packages.clickhouse.com/deb
+              Suites: lts
+              Components: main
+              Signed-By: /etc/apt/keyrings/clickhouse.asc
+
+    - name: Prepare the PostgreSQL community package source
+      when: database_engine == 'postgresql'
+      block:
+        - name: Create the APT keyring directory
+          ansible.builtin.file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: '0755'
+
+        - name: Install the verified PostgreSQL repository signing key
+          ansible.builtin.get_url:
+            url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            checksum: sha256:0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+            dest: /etc/apt/keyrings/postgresql.asc
+            mode: '0644'
+
+        - name: Configure the signed PostgreSQL community repository
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/pgdg.sources
+            mode: '0644'
+            content: |
+              Types: deb
+              URIs: https://apt.postgresql.org/pub/repos/apt
+              Suites: noble-pgdg
+              Components: main
+              Signed-By: /etc/apt/keyrings/postgresql.asc
+
+    - name: Install PostgreSQL 18
+      ansible.builtin.apt:
+        name: postgresql-18
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+      when: database_engine == 'postgresql'
+
+    - name: Install the pinned ClickHouse LTS packages
+      ansible.builtin.apt:
+        name:
+          - clickhouse-common-static=26.8.59.11
+          - clickhouse-client=26.8.59.11
+          - clickhouse-server=26.8.59.11
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+      when: database_engine == 'clickhouse'
+
+    - name: Bind ClickHouse to loopback for the initial setup
+      ansible.builtin.copy:
+        dest: /etc/clickhouse-server/config.d/local-bind.xml
+        mode: '0644'
+        content: |
+          <clickhouse>
+            <listen_host replace="replace">127.0.0.1</listen_host>
+          </clickhouse>
+      register: clickhouse_bind
+      when: database_engine == 'clickhouse'
+
+    - name: Create the database unit override directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ database_target.service }}.service.d"
+        state: directory
+        mode: '0755'
+
+    - name: Require the dedicated data mount at service startup
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ database_target.service }}.service.d/data-mount.conf"
+        mode: '0644'
+        content: |
+          [Unit]
+          RequiresMountsFor={{ database_target.path }}
+      register: database_unit
+
+    - name: Start the local database service
+      ansible.builtin.systemd_service:
+        name: "{{ database_target.service }}"
+        daemon_reload: "{{ database_unit.changed }}"
+        enabled: true
+        state: "{{ 'restarted' if clickhouse_bind.changed | default(false) else 'started' }}"
+
+    - name: Verify PostgreSQL accepts local queries
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -Atqc, "SELECT version(), current_setting('data_directory'), uuidv7() IS NOT NULL"]
+      changed_when: false
+      when: database_engine == 'postgresql'
+
+    - name: Verify ClickHouse accepts local queries
+      ansible.builtin.command:
+        argv: [clickhouse-client, --query, "SELECT version(), path FROM system.disks WHERE name = 'default'"]
+      changed_when: false
+      when: database_engine == 'clickhouse'

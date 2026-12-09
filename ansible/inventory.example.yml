@@ -30,5 +30,20 @@ all:
         management_bridge: br0
       hosts:
         node-2:
+    database_guests:
+      vars:
+        ansible_user: ubuntu
+        database_data_device: /dev/vdb
+      hosts:
+        postgresql-01:
+          ansible_host: database-router.example.invalid
+          ansible_port: 2221
+          database_engine: postgresql
+          database_data_gib: 64
+        clickhouse-01:
+          ansible_host: database-router.example.invalid
+          ansible_port: 2222
+          database_engine: clickhouse
+          database_data_gib: 128
   vars:
     ansible_user: beegy

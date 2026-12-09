@@ -34,3 +34,18 @@ python3 scripts/run-cloudstack-task.py scripts/smoke-guest.py
 The [blog setup and deployment guide](BLOG-DEPLOY.md) covers the local preview, static build, container image, Argo CD and HTTPS verification.
 
 The [CloudStack operator access guide](CLOUDSTACK-ACCESS.md) covers the SSH access path and the Cloudflare connector play.
+
+## Database guests
+
+Add the fields in [the database settings example](examples/database-guests.example.json)
+to your private CloudStack zone settings. Replace the example network, host
+names, and SSH public key with verified values. Use the management VM address
+as the only allowed source for SSH forwards. Then add the returned router
+address and ports to your private Ansible inventory, with the SSH path through
+the management VM. The database play verifies that each guest has the
+fresh data disk expected by the inventory before it mounts the disk.
+
+```sh
+python3 scripts/run-cloudstack-task.py scripts/provision-databases.py
+ansible-playbook -i ansible/inventory.local.yml ansible/database-guests.yml
+```

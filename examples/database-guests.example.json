@@ -1,0 +1,26 @@
+{
+  "service_vlan_range": "3910-3911",
+  "service_network": "lab-services",
+  "service_gateway": "198.51.100.1",
+  "service_netmask": "255.255.255.0",
+  "database_template": "ubuntu-24.04-20261017",
+  "database_ssh_public_key": "REPLACE_WITH_OPERATOR_PUBLIC_KEY",
+  "database_admin_cidr": "192.0.2.10/32",
+  "database_instances": [
+    {
+      "name": "postgresql-01",
+      "host": "node-1.example.invalid",
+      "address": "198.51.100.10",
+      "data_gib": 64,
+      "ssh_port": 2221
+    },
+    {
+      "name": "clickhouse-01",
+      "host": "node-2.example.invalid",
+      "address": "198.51.100.20",
+      "data_gib": 128,
+      "ssh_port": 2222,
+      "cpu_mode": "host-model"
+    }
+  ]
+}

@@ -149,6 +149,19 @@ I rebooted the guest through the CloudStack API. The guest retained its address 
 
 I verified the management console through a local SSH forward and installed the Cloudflare connector package on the management VM using Ansible. The existing Cloudflare DNS token could read the zone but received HTTP 403 when checking Tunnel and Access configuration. The connector is waiting for a dedicated token. The production hostname still needs an Access policy and confirmed edge certificate coverage before publication.
 
+## Moving PostgreSQL and ClickHouse to dedicated VMs
+
+I tested tagged traffic between both Ryzen hosts on another VLAN before expanding CloudStack's guest VLAN range. The database guests use the resulting isolated service network. Each has 4 vCPUs, 8 GiB of memory and a 24 GiB root disk. PostgreSQL received a dedicated 64 GiB data disk on the first Ryzen, and ClickHouse received a 128 GiB data disk on the second. The router only allows management SSH forwards from the management VM address. Kea remains the DHCP service for the original LAN.
+
+The package install initially stalled on a region-specific Ubuntu mirror. I switched the guest package sources to the official HTTPS endpoints and resumed with one installation process per guest. I replaced the empty PostgreSQL 16 bootstrap cluster with PostgreSQL 18 because the application schema uses the native `uuidv7()` function.
+
+ClickHouse's package setup initially reported an illegal instruction. The generic QEMU CPU in that guest hid SSE 4.2 and AVX2 even though the Ryzen host supported them. I changed only the ClickHouse VM to KVM `host-model`, stopped and started it, and verified both CPU flags inside the guest. The provisioning settings now apply that CPU mode when creating the ClickHouse VM. After configuration, PostgreSQL 18.7 generated a UUIDv7 and ClickHouse 26.8.59.11 returned its default disk path. Both queries ran against the dedicated mounted data filesystems. Database listeners are currently limited to loopback pending application roles and authenticated private-network access.
+
+```sh
+python3 scripts/run-cloudstack-task.py scripts/provision-databases.py
+ansible-playbook -i ansible/inventory.local.yml ansible/database-guests.yml
+```
+
 ## Build status
 
 The repository has the preflight and the package-install playbook applied to the first Ryzen host. On the FR VPS the preflight reported three successful tasks with zero changes and no failures. Using the jump host, I ran the home checks over SSH. The N100 reported a roughly 477 GiB disk and both Ryzen hosts reported roughly 932 GiB disks. All three exposed a KVM device. The preflight identified both worker guests, and the shutdown checks confirmed both had stopped while Kea was active on the second Ryzen. The management VM obtained a live DHCP lease. Both hosts are registered in the same KVM cluster, and the NFS secondary store is registered in the zone. Zone allocation is enabled and both system VMs have connected. The first guest passed the network and persistence checks above.
